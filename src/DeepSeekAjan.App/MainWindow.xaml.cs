@@ -33,7 +33,12 @@ public partial class MainWindow : Window, IAgentEvents, IToolHost
     MarkdownView? _liveView;
     readonly StringBuilder _liveText = new();
     TextBlock? _liveReasoning;
+    Expander? _liveReasoningRow;
     bool _dirty;
+
+    // "Düşünüyor…" row: lives at the bottom of the chat for as long as a reply is running.
+    StackPanel? _status;
+    TextBlock? _statusLabel;
 
     public MainWindow()
     {
@@ -41,7 +46,7 @@ public partial class MainWindow : Window, IAgentEvents, IToolHost
         ChatList.ItemsSource = _chats;
         foreach (var c in _store.LoadAll()) _chats.Add(c);
         (_settings.Reasoning ? ThinkMode : FastMode).IsChecked = true;
-        _renderTimer.Tick += (_, _) => FlushLive();
+        _renderTimer.Tick += (_, _) => { try { FlushLive(); } catch (Exception ex) { AppLog.Write("FlushLive", ex); } };
         Drop += OnDrop;
         DragOver += (_, e) => { e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; e.Handled = true; };
         DataObject.AddPastingHandler(Input, OnInputPasting);
@@ -142,6 +147,7 @@ public partial class MainWindow : Window, IAgentEvents, IToolHost
 
         _run = new CancellationTokenSource();
         SetRunning(true);
+        ShowStatus("Düşünüyor");
         var tools = new Tools(this);
         var agent = new Agent(new ChatClient(CurrentModel()), tools);
         try
@@ -149,17 +155,24 @@ public partial class MainWindow : Window, IAgentEvents, IToolHost
             await agent.RunAsync(_current, this, ThinkMode.IsChecked == true, _run.Token);
         }
         catch (OperationCanceledException) { AddNote("Durduruldu."); }
-        catch (Exception ex) { AddNote(ex is System.Net.Http.HttpRequestException ? ex.Message : "Hata: " + ex.Message); }
+        catch (Exception ex)
+        {
+            AppLog.Write("SendAsync", ex);
+            AddNote(ex is System.Net.Http.HttpRequestException ? ex.Message : "Hata: " + ex.Message);
+        }
         finally
         {
-            FlushLive();
+            try { FlushLive(); } catch (Exception ex) { AppLog.Write("FlushLive(finally)", ex); }
             _renderTimer.Stop();
+            HideStatus();
+            CollapseReasoning();
             _liveView = null;
             _liveReasoning = null;
-            _run.Dispose();
+            _liveReasoningRow = null;
+            _run?.Dispose();
             _run = null;
             SetRunning(false);
-            Save();
+            try { Save(); } catch (Exception ex) { AppLog.Write("Save(finally)", ex); }
             Input.Focus();
         }
     }
@@ -169,7 +182,12 @@ public partial class MainWindow : Window, IAgentEvents, IToolHost
         SendGlyph.Text = running ? "\uE71A" : "\uE74A";
         SendButton.ToolTip = running ? "Durdur" : "Gönder (Enter)";
         NewChatButton.IsEnabled = ChatList.IsEnabled = !running;
+        // A disabled ListBox paints itself opaque white (system template), so it is dimmed instead, see ChatListStyle.
+        ChatList.Opacity = running ? 0.5 : 1;
     }
+
+    /// <summary>Shown by App when something unexpected escapes: the app stays open and the chat says what happened.</summary>
+    public void ShowError(string text) => AddNote(text);
 
     void Save()
     {
@@ -181,16 +199,23 @@ public partial class MainWindow : Window, IAgentEvents, IToolHost
 
     // ---------------- IAgentEvents ----------------
 
-    public void OnAssistantStart() { _liveView = null; _liveReasoning = null; _liveText.Clear(); }
+    public void OnAssistantStart()
+    {
+        CollapseReasoning();
+        _liveView = null; _liveReasoning = null; _liveReasoningRow = null; _liveText.Clear();
+        ShowStatus("Düşünüyor");
+    }
 
     public void OnContent(string delta)
     {
         if (_liveView == null)
         {
             _liveText.Clear();
+            CollapseReasoning();
             _liveView = new MarkdownView { Margin = new Thickness(0, 4, 0, 6) };
             AddAnimated(_liveView);
             _renderTimer.Start();
+            ShowStatus("Yazıyor");
         }
         _liveText.Append(delta);
         _dirty = true;
@@ -201,20 +226,27 @@ public partial class MainWindow : Window, IAgentEvents, IToolHost
         if (_liveReasoning == null)
         {
             var (row, body) = ReasoningRow("");
+            row.IsExpanded = true; // visible while it streams, folds away when the answer starts
             _liveReasoning = body;
+            _liveReasoningRow = row;
             AddAnimated(row);
         }
+        bool atBottom = Scroller.VerticalOffset >= Scroller.ScrollableHeight - 40;
         _liveReasoning.Text += delta;
+        if (atBottom) Scroller.ScrollToEnd();
     }
 
     public void OnToolStart(ToolCall call)
     {
         FlushLive();
+        CollapseReasoning();
         _liveView = null;
         _liveReasoning = null;
+        _liveReasoningRow = null;
         var (row, header) = ToolRow(call, null);
         _toolRows[call.Id] = (row, header);
         AddAnimated(row);
+        ShowStatus("Araç çalışıyor");
     }
 
     public void OnToolEnd(ToolCall call, string result)
@@ -222,6 +254,7 @@ public partial class MainWindow : Window, IAgentEvents, IToolHost
         if (!_toolRows.TryGetValue(call.Id, out var t)) return;
         header(t.Header, call, result);
         t.Row.Content = ResultBox(result);
+        ShowStatus("Düşünüyor");
         static void header(TextBlock h, ToolCall c, string r) => h.Text = ToolSummary(c) + (r.StartsWith("Hata") || r.StartsWith("Kullanıcı") ? "  ·  " + FirstLine(r) : "");
     }
 
@@ -240,6 +273,7 @@ public partial class MainWindow : Window, IAgentEvents, IToolHost
     {
         FlushLive();
         _liveView = null;
+        HideStatus();
         var tcs = new TaskCompletionSource<bool>();
         var card = new Border { CornerRadius = new CornerRadius(12), Padding = new Thickness(14), Margin = new Thickness(0, 6, 0, 8) };
         card.SetResourceReference(Border.BackgroundProperty, "Surface");
@@ -255,6 +289,7 @@ public partial class MainWindow : Window, IAgentEvents, IToolHost
         {
             buttons.Children.Clear();
             status.Text = ok ? "Onaylandı" : "Reddedildi";
+            if (_run != null) ShowStatus(ok ? "Çalışıyor" : "Düşünüyor");
             buttons.Children.Add(status);
             tcs.TrySetResult(ok);
         }
@@ -282,10 +317,61 @@ public partial class MainWindow : Window, IAgentEvents, IToolHost
         var move = new TranslateTransform(0, 8);
         el.RenderTransform = move;
         Messages.Children.Add(el);
+        if (_status != null && Messages.Children.Contains(_status)) { Messages.Children.Remove(_status); Messages.Children.Add(_status); }
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
         el.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease });
         move.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
         Scroller.ScrollToEnd();
+    }
+
+    // ---------------- "Düşünüyor…" indicator ----------------
+
+    /// <summary>Puts (or keeps) the animated status row at the bottom of the chat with the given label.</summary>
+    void ShowStatus(string label)
+    {
+        if (_status == null)
+        {
+            var dots = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+            bool animate = SystemParameters.ClientAreaAnimation;
+            for (int i = 0; i < 3; i++)
+            {
+                var dot = new System.Windows.Shapes.Ellipse { Width = 6, Height = 6, Margin = new Thickness(i == 0 ? 0 : 3, 0, 0, 0), Opacity = animate ? 0.25 : 0.7 };
+                dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "TextSecondary");
+                if (animate)
+                    dot.BeginAnimation(OpacityProperty, new DoubleAnimation(0.25, 1, TimeSpan.FromMilliseconds(520))
+                    {
+                        AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, BeginTime = TimeSpan.FromMilliseconds(i * 170),
+                        EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+                    });
+                dots.Children.Add(dot);
+            }
+            _statusLabel = new TextBlock { FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
+            _statusLabel.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
+            _status = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(2, 6, 0, 8), IsHitTestVisible = false };
+            _status.Children.Add(dots);
+            _status.Children.Add(_statusLabel);
+            EmptyState.Visibility = Visibility.Collapsed;
+            Messages.Children.Add(_status);
+            Scroller.ScrollToEnd();
+        }
+        else if (!Messages.Children.Contains(_status))
+        {
+            Messages.Children.Add(_status);
+        }
+        _statusLabel!.Text = label + "…";
+    }
+
+    void HideStatus()
+    {
+        if (_status != null) Messages.Children.Remove(_status);
+        _status = null;
+        _statusLabel = null;
+    }
+
+    /// <summary>Folds the streamed reasoning once the answer or a tool call follows.</summary>
+    void CollapseReasoning()
+    {
+        if (_liveReasoningRow != null) _liveReasoningRow.IsExpanded = false;
     }
 
     void AddUserBubble(string content)

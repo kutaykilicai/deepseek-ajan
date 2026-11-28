@@ -76,6 +76,9 @@
               <Trigger Property="IsPressed" Value="True">
                 <Setter TargetName="B" Property="Opacity" Value="0.7"/>
               </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="B" Property="Opacity" Value="0.45"/>
+              </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -133,6 +136,21 @@
                 <Setter Property="Foreground" Value="{DynamicResource Text}"/>
               </Trigger>
             </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <!-- The stock ListBox template turns its background opaque white when disabled (that was the white side panel while a reply ran). -->
+    <Style x:Key="ChatListStyle" TargetType="ListBox">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ListBox">
+            <ScrollViewer Focusable="False" Background="Transparent" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+              <ItemsPresenter SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
+            </ScrollViewer>
           </ControlTemplate>
         </Setter.Value>
       </Setter>

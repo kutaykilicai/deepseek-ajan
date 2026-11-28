@@ -48,7 +48,17 @@ public sealed class MarkdownView : RichTextBox
         if (markdown == _last) return;
         _last = markdown;
         var doc = NewDoc();
-        foreach (var b in Markdown.Parse(markdown, Pipeline)) { var x = ToBlock(b); if (x != null) doc.Blocks.Add(x); }
+        try
+        {
+            foreach (var b in Markdown.Parse(markdown, Pipeline)) { var x = ToBlock(b); if (x != null) doc.Blocks.Add(x); }
+        }
+        catch (Exception ex)
+        {
+            // A half-streamed or odd Markdown fragment must never crash the app: show it as plain text.
+            AppLog.Write("MarkdownView.SetMarkdown", ex);
+            doc = NewDoc();
+            doc.Blocks.Add(new Paragraph(new Run(markdown)));
+        }
         Document = doc;
     }
 
@@ -78,7 +88,7 @@ public sealed class MarkdownView : RichTextBox
             }
             case CodeBlock cb:
             {
-                var text = string.Join("\n", cb.Lines.Lines.Take(cb.Lines.Count).Select(l => l.ToString()));
+                var text = CodeText(cb);
                 var p = new Paragraph(new Run(text)) { Padding = new Thickness(12, 10, 12, 10), Margin = new Thickness(0, 2, 0, 10), LineHeight = 19 };
                 p.SetResourceReference(Paragraph.FontFamilyProperty, "MonoFont");
                 p.FontSize = 13;
@@ -103,6 +113,17 @@ public sealed class MarkdownView : RichTextBox
             case LeafBlock leaf when leaf.Inline != null: return Para(leaf.Inline);
             default: return null;
         }
+    }
+
+    /// <summary>Lines of a code block. A fence that has just opened while streaming has no lines yet (Lines.Lines is null).</summary>
+    static string CodeText(CodeBlock cb)
+    {
+        var group = cb.Lines;
+        var lines = group.Lines;
+        if (lines == null || group.Count == 0) return "";
+        var parts = new List<string>(group.Count);
+        for (int i = 0; i < group.Count && i < lines.Length; i++) parts.Add(lines[i].ToString());
+        return string.Join("\n", parts);
     }
 
     WpfTable ToTable(Markdig.Extensions.Tables.Table t)

@@ -28,7 +28,7 @@
         </StackPanel>
       </Button>
       <TextBlock DockPanel.Dock="Top" Text="Sohbetler" FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="10,4,0,4"/>
-      <ListBox x:Name="ChatList" Background="Transparent" BorderThickness="0" ItemContainerStyle="{StaticResource ChatItem}"
+      <ListBox x:Name="ChatList" Style="{StaticResource ChatListStyle}" ItemContainerStyle="{StaticResource ChatItem}"
                ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectionChanged="ChatList_SelectionChanged">
         <ListBox.ItemTemplate>
           <DataTemplate>
