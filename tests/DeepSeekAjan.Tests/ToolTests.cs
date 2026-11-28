@@ -123,6 +123,8 @@ public sealed class ToolTests : IDisposable
         var b = Path.Combine(_dir, "ek.bin");
         File.WriteAllBytes(b, new byte[] { 0, 1 });
         Assert.Null(Attachments.Format(b));
+        Assert.True(Attachments.IsImage(@"C:\shot.PNG"));
+        Assert.False(Attachments.IsImage(@"C:\notes.txt"));
     }
 }
 

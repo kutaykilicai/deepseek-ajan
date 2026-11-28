@@ -317,6 +317,15 @@ public sealed class Tools
 public static class Attachments
 {
     public const int MaxChars = 100_000;
+    public const string TextModelImageNote =
+        "Bu model görüntü okuyamaz (metin modeli). Görüntü bu yola kaydedildi; içeriğini göremem. Görüntü destekleyen bir modele geçersen doğrudan iletilir.";
+
+    static readonly HashSet<string> ImageExt = new(StringComparer.OrdinalIgnoreCase)
+        { ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp" };
+
+    public static bool IsImage(string path) => ImageExt.Contains(Path.GetExtension(path));
+
+    public static string FileRef(string path) => $"[Ek dosya: {path}]";
 
     /// <summary>Text of a dropped file wrapped for the prompt, or null when it is not a readable text file.</summary>
     public static string? Format(string path)
@@ -327,6 +336,6 @@ public static class Attachments
         if (Tools.LooksBinary(bytes)) return null;
         var text = Encoding.UTF8.GetString(bytes);
         if (text.Length > MaxChars) text = text[..MaxChars] + "\n… (kısaltıldı)";
-        return $"[Ek dosya: {path}]\n```\n{text}\n```";
+        return $"{FileRef(path)}\n```\n{text}\n```";
     }
 }

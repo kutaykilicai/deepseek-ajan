@@ -23,7 +23,7 @@
       </StackPanel>
       <Button DockPanel.Dock="Top" x:Name="NewChatButton" Style="{StaticResource Ghost}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Margin="0,0,0,8" Click="NewChat_Click" ToolTip="Yeni sohbet (Ctrl+N)">
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
-          <TextBlock Text="&#xE932;#xE710;" FontFamily="{StaticResource IconFont}" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0"/>
+          <TextBlock Text="&#xE710;" FontFamily="{StaticResource IconFont}" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0"/>
           <TextBlock Text="Yeni sohbet" VerticalAlignment="Center"/>
         </StackPanel>
       </Button>
@@ -72,7 +72,7 @@
         </ScrollViewer>
         <StackPanel x:Name="EmptyState" Grid.Row="1" VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False">
           <TextBlock Text="Bugün ne yapalım?" FontFamily="{StaticResource DisplayFont}" FontSize="26" FontWeight="SemiBold" HorizontalAlignment="Center"/>
-          <TextBlock Text="Dosya okuyup yazabilirim, web'de arayabilirim, komut çalıştırabilirim. Dosyaları buraya sürükleyebilirsin."
+          <TextBlock Text="Dosya okuyup yazabilirim, web'de arayabilirim, komut çalıştırabilirim. Dosya veya görüntüyü buraya sürükleyebilir ya da yapıştırabilirsin."
                      Foreground="{DynamicResource TextSecondary}" Margin="0,8,0,0" HorizontalAlignment="Center" TextWrapping="Wrap" MaxWidth="440" TextAlignment="Center"/>
         </StackPanel>
 
@@ -88,7 +88,7 @@
               <TextBox x:Name="Input" Grid.Column="0" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource Text}" CaretBrush="{DynamicResource Text}"
                        FontSize="14.5" TextWrapping="Wrap" AcceptsReturn="True" MaxHeight="220" VerticalScrollBarVisibility="Auto"
                        VerticalContentAlignment="Center" Padding="0,6" PreviewKeyDown="Input_PreviewKeyDown" TextChanged="Input_TextChanged"/>
-              <TextBlock x:Name="Placeholder" Grid.Column="0" Text="Bir şey sor ya da dosya sürükle…" Foreground="{DynamicResource TextSecondary}" IsHitTestVisible="False" VerticalAlignment="Center" Margin="2,0,0,0"/>
+              <TextBlock x:Name="Placeholder" Grid.Column="0" Text="Bir şey sor, görüntü yapıştır veya dosya sürükle…" Foreground="{DynamicResource TextSecondary}" IsHitTestVisible="False" VerticalAlignment="Center" Margin="2,0,0,0"/>
               <Button x:Name="SendButton" Grid.Column="1" Style="{StaticResource Send}" VerticalAlignment="Bottom" Margin="8,0,0,0" Click="Send_Click" ToolTip="Gönder (Enter)">
                 <TextBlock x:Name="SendGlyph" Text="&#xE74A;" FontFamily="{StaticResource IconFont}" FontSize="14" FontWeight="Bold"/>
               </Button>

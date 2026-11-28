@@ -47,7 +47,14 @@ public sealed class ChatClient
         {
             var node = JsonSerializer.SerializeToNode(m, JsonOpts)!.AsObject();
             node.Remove("reasoning");
-            if (m.Role == "assistant" && m.Content == null) node["content"] = "";
+            node.Remove("images");
+            if (m.ImagePaths is { Count: > 0 } paths && ModelSettings.SupportsVision(s.Model))
+            {
+                var parts = ImageContentParts(m.Content, paths);
+                if (parts.Count > 0) node["content"] = parts;
+                else if (m.Role == "assistant" && m.Content == null) node["content"] = "";
+            }
+            else if (m.Role == "assistant" && m.Content == null) node["content"] = "";
             msgs.Add(node);
         }
         var body = new JsonObject
@@ -123,4 +130,35 @@ public sealed class ChatClient
     }
 
     internal static string Shorten(string s, int max) => s.Length <= max ? s : s[..max] + "…";
+
+    const int MaxImageBytes = 12_000_000;
+
+    static JsonArray ImageContentParts(string? text, IReadOnlyList<string> paths)
+    {
+        var parts = new JsonArray();
+        if (!string.IsNullOrEmpty(text))
+            parts.Add(new JsonObject { ["type"] = "text", ["text"] = text });
+        foreach (var path in paths)
+        {
+            if (!File.Exists(path)) continue;
+            var info = new FileInfo(path);
+            if (info.Length == 0 || info.Length > MaxImageBytes) continue;
+            var ext = info.Extension.ToLowerInvariant();
+            var mime = ext switch
+            {
+                ".jpg" or ".jpeg" => "image/jpeg",
+                ".gif" => "image/gif",
+                ".webp" => "image/webp",
+                ".bmp" => "image/bmp",
+                _ => "image/png",
+            };
+            var url = "data:" + mime + ";base64," + Convert.ToBase64String(File.ReadAllBytes(path));
+            parts.Add(new JsonObject
+            {
+                ["type"] = "image_url",
+                ["image_url"] = new JsonObject { ["url"] = url },
+            });
+        }
+        return parts;
+    }
 }

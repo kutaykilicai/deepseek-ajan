@@ -8,6 +8,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using DeepSeekAjan.Core;
 
@@ -19,7 +20,7 @@ public partial class MainWindow : Window, IAgentEvents, IToolHost
 
     readonly ConversationStore _store = new(Path.Combine(ConversationStore.DefaultRoot, "chats"));
     readonly ObservableCollection<Conversation> _chats = new();
-    readonly List<string> _attachments = new();
+    readonly List<PendingAttachment> _attachments = new();
     readonly DispatcherTimer _renderTimer = new() { Interval = TimeSpan.FromMilliseconds(50) };
     readonly Dictionary<string, (Expander Row, TextBlock Header)> _toolRows = new();
 
@@ -43,6 +44,8 @@ public partial class MainWindow : Window, IAgentEvents, IToolHost
         _renderTimer.Tick += (_, _) => FlushLive();
         Drop += OnDrop;
         DragOver += (_, e) => { e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; e.Handled = true; };
+        DataObject.AddPastingHandler(Input, OnInputPasting);
+        PreviewKeyDown += Window_PreviewKeyDown;
         StateChanged += (_, _) => Root.Margin = WindowState == WindowState.Maximized ? new Thickness(8) : new Thickness(0);
         InputBindings.Add(new KeyBinding(new RelayCommand(() => NewChat_Click(this, new RoutedEventArgs())), Key.N, ModifierKeys.Control));
         Loaded += (_, _) =>
@@ -104,8 +107,21 @@ public partial class MainWindow : Window, IAgentEvents, IToolHost
         if (text.Length == 0 && _attachments.Count == 0) return;
         if (_apiKey.Length == 0) { ShowSettings(); return; }
 
-        var content = new StringBuilder(text.Length > 0 ? text : "Ekteki dosyalara bak.");
-        foreach (var a in _attachments) content.Append("\n\n").Append(a);
+        var vision = ModelSettings.SupportsVision(_settings.Model);
+        var fallback = _attachments.Count > 0 && _attachments.All(a => a.IsImage) ? "Ekteki görüntüye bak." : "Ekteki dosyalara bak.";
+        var content = new StringBuilder(text.Length > 0 ? text : fallback);
+        var images = new List<string>();
+        foreach (var a in _attachments)
+        {
+            if (a.IsImage)
+            {
+                images.Add(a.Path);
+                content.Append("\n\n").Append(Attachments.FileRef(a.Path));
+                if (!vision) content.Append('\n').Append(Attachments.TextModelImageNote);
+            }
+            else content.Append("\n\n").Append(a.Payload);
+        }
+        var titleSeed = text.Length > 0 ? text : _attachments.Count > 0 ? _attachments[0].DisplayName : "Dosya";
         Input.Clear();
         _attachments.Clear();
         AttachmentPanel.Children.Clear();
@@ -113,12 +129,13 @@ public partial class MainWindow : Window, IAgentEvents, IToolHost
 
         if (_current.Messages.Count == 0)
         {
-            _current.Title = ConversationStore.TitleFrom(text.Length > 0 ? text : "Dosya");
+            _current.Title = ConversationStore.TitleFrom(titleSeed);
             _chats.Insert(0, _current);
             ChatList.SelectedItem = _current;
             ChatTitle.Text = _current.Title;
         }
         var user = ChatMessage.User(content.ToString());
+        if (images.Count > 0) user.ImagePaths = images;
         _current.Messages.Add(user);
         AddUserBubble(user.Content!);
         Save();
@@ -280,7 +297,10 @@ public partial class MainWindow : Window, IAgentEvents, IToolHost
         {
             var chips = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, 0, 4) };
             foreach (var part in content[cut..].Split(AttachmentMarker, StringSplitOptions.RemoveEmptyEntries))
-                chips.Children.Add(Chip(Path.GetFileName(part[..Math.Max(0, part.IndexOf(']'))]), null));
+            {
+                var path = part[..Math.Max(0, part.IndexOf(']'))];
+                chips.Children.Add(Chip(Path.GetFileName(path), null, Attachments.IsImage(path) ? LoadThumb(path) : null));
+            }
             stack.Children.Add(chips);
         }
         var bubble = new Border { CornerRadius = new CornerRadius(12), Padding = new Thickness(12, 8, 12, 8), HorizontalAlignment = HorizontalAlignment.Right };
@@ -390,16 +410,36 @@ public partial class MainWindow : Window, IAgentEvents, IToolHost
         return b;
     }
 
-    Border Chip(string name, Action? remove)
+    Border Chip(string name, Action? remove, ImageSource? thumb = null, string? hint = null)
     {
-        var chip = new Border { CornerRadius = new CornerRadius(10), Padding = new Thickness(9, 3, remove == null ? 9 : 4, 3), Margin = new Thickness(0, 0, 6, 4) };
+        var chip = new Border { CornerRadius = new CornerRadius(12), Padding = new Thickness(thumb == null ? 9 : 4, 3, remove == null ? 9 : 4, 3), Margin = new Thickness(0, 0, 6, 4) };
         chip.SetResourceReference(Border.BackgroundProperty, remove == null ? "Surface" : "Pane");
-        var sp = new StackPanel { Orientation = Orientation.Horizontal };
-        sp.Children.Add(new TextBlock { Text = "\uE8A5", FontSize = 11, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0), FontFamily = (FontFamily)FindResource("IconFont") });
-        sp.Children.Add(new TextBlock { Text = name, FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center });
+        var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        if (thumb != null)
+        {
+            sp.Children.Add(new Border
+            {
+                Width = 36, Height = 36, CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 0, 8, 0),
+                Clip = new RectangleGeometry(new Rect(0, 0, 36, 36), 8, 8),
+                Child = new Image { Source = thumb, Width = 36, Height = 36, Stretch = Stretch.UniformToFill },
+            });
+        }
+        else
+        {
+            sp.Children.Add(new TextBlock { Text = "\uE8A5", FontSize = 11, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0), FontFamily = (FontFamily)FindResource("IconFont") });
+        }
+        var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        labels.Children.Add(new TextBlock { Text = name, FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center });
+        if (!string.IsNullOrEmpty(hint))
+        {
+            var h = new TextBlock { Text = hint, FontSize = 11, TextWrapping = TextWrapping.Wrap, MaxWidth = 280 };
+            h.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
+            labels.Children.Add(h);
+        }
+        sp.Children.Add(labels);
         if (remove != null)
         {
-            var x = new Button { Content = "\uE711", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 9, Padding = new Thickness(5, 3, 5, 3), Margin = new Thickness(4, 0, 0, 0), Style = (Style)FindResource("Ghost") };
+            var x = new Button { Content = "\uE711", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 9, Padding = new Thickness(5, 3, 5, 3), Margin = new Thickness(4, 0, 0, 0), Style = (Style)FindResource("Ghost"), VerticalAlignment = VerticalAlignment.Center };
             x.Click += (_, _) => remove();
             sp.Children.Add(x);
         }
@@ -426,18 +466,200 @@ public partial class MainWindow : Window, IAgentEvents, IToolHost
 
     void OnDrop(object sender, DragEventArgs e)
     {
-        if (e.Data.GetData(DataFormats.FileDrop) is not string[] files) return;
+        if (e.Data.GetData(DataFormats.FileDrop) is string[] files) AttachFiles(files);
+    }
+
+    void OnInputPasting(object sender, DataObjectPastingEventArgs e)
+    {
+        if (TryAttachFromData(e.DataObject)) e.CancelCommand();
+    }
+
+    void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (SettingsOverlay.Visibility == Visibility.Visible) return;
+        bool paste = (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control)
+                     || (e.Key == Key.Insert && Keyboard.Modifiers == ModifierKeys.Shift);
+        if (!paste) return;
+        if (ReferenceEquals(Keyboard.FocusedElement, Input)) return;
+        if (Keyboard.FocusedElement is TextBox or PasswordBox) return;
+        if (TryAttachFromData(Clipboard.GetDataObject()))
+        {
+            e.Handled = true;
+            Input.Focus();
+        }
+    }
+
+    bool TryAttachFromData(IDataObject? data)
+    {
+        if (data == null) return false;
+        try
+        {
+            if (data.GetDataPresent(DataFormats.FileDrop))
+            {
+                string[] files = data.GetData(DataFormats.FileDrop) switch
+                {
+                    string[] arr => arr,
+                    System.Collections.Specialized.StringCollection sc => sc.Cast<string>().ToArray(),
+                    _ => [],
+                };
+                if (files.Length > 0)
+                {
+                    AttachFiles(files);
+                    return true;
+                }
+            }
+            if (TryGetPastedImage(data) is { } img)
+            {
+                AttachClipboardImage(img);
+                return true;
+            }
+        }
+        catch (Exception ex) { AddNote("Yapıştırılamadı: " + ex.Message); }
+        return false;
+    }
+
+    // PNG (Snipping Tool / copy-image) wins. A text copy that also carries a bitmap preview is left as text.
+    static BitmapSource? TryGetPastedImage(IDataObject data)
+    {
+        bool hasPng = data.GetDataPresent("PNG") || data.GetDataPresent("image/png");
+        string? text = null;
+        try
+        {
+            if (data.GetDataPresent(DataFormats.UnicodeText)) text = data.GetData(DataFormats.UnicodeText) as string;
+            else if (data.GetDataPresent(DataFormats.Text)) text = data.GetData(DataFormats.Text) as string;
+        }
+        catch { /* some sources throw on a missing text format */ }
+        if (!hasPng && !string.IsNullOrWhiteSpace(text)) return null;
+
+        if (hasPng)
+        {
+            var decoded = DecodeImage(data.GetData(data.GetDataPresent("PNG") ? "PNG" : "image/png"));
+            if (decoded != null) return decoded;
+        }
+        if (!data.GetDataPresent(DataFormats.Bitmap)) return null;
+        try
+        {
+            if (data.GetData(DataFormats.Bitmap) is BitmapSource bs)
+            {
+                if (bs.CanFreeze && !bs.IsFrozen) bs.Freeze();
+                return bs;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    static BitmapSource? DecodeImage(object? raw)
+    {
+        try
+        {
+            Stream? stream = raw as Stream;
+            if (raw is byte[] bytes) stream = new MemoryStream(bytes);
+            if (stream == null) return null;
+            if (stream.CanSeek) stream.Position = 0;
+            var ms = new MemoryStream();
+            stream.CopyTo(ms);
+            ms.Position = 0;
+            var img = new BitmapImage();
+            img.BeginInit();
+            img.CacheOption = BitmapCacheOption.OnLoad;
+            img.StreamSource = ms;
+            img.EndInit();
+            img.Freeze();
+            return img;
+        }
+        catch { return null; }
+    }
+
+    static BitmapSource Downscale(BitmapSource src, int maxEdge = 2048)
+    {
+        var w = src.PixelWidth;
+        var h = src.PixelHeight;
+        if (w <= maxEdge && h <= maxEdge) return src;
+        double scale = (double)maxEdge / Math.Max(w, h);
+        var tb = new TransformedBitmap(src, new ScaleTransform(scale, scale));
+        tb.Freeze();
+        return tb;
+    }
+
+    void AttachClipboardImage(BitmapSource src)
+    {
+        src = Downscale(src);
+        var dir = Path.Combine(ConversationStore.DefaultRoot, "attachments");
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, $"yapistirma-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..8]}.png");
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(src));
+        using (var fs = File.Create(path)) encoder.Save(fs);
+        AddPending(path, isImage: true, thumb: src);
+        RebuildAttachmentPanel();
+        Input.Focus();
+    }
+
+    void AttachFiles(string[] files)
+    {
         foreach (var f in files)
         {
-            var text = File.Exists(f) ? Attachments.Format(f) : null;
-            if (text == null) { AddNote($"Eklenemedi (metin dosyası değil ya da çok büyük): {Path.GetFileName(f)}"); continue; }
-            _attachments.Add(text);
-            Border? chip = null;
-            chip = Chip(Path.GetFileName(f), () => { _attachments.Remove(text); AttachmentPanel.Children.Remove(chip); if (_attachments.Count == 0) AttachmentPanel.Visibility = Visibility.Collapsed; });
-            AttachmentPanel.Children.Add(chip);
+            if (!File.Exists(f)) continue;
+            if (_attachments.Any(a => string.Equals(a.Path, f, StringComparison.OrdinalIgnoreCase))) continue;
+            if (Attachments.IsImage(f))
+            {
+                AddPending(f, isImage: true, thumb: LoadThumb(f));
+                continue;
+            }
+            var text = Attachments.Format(f);
+            if (text == null)
+            {
+                AddNote($"Eklenemedi (metin dosyası değil ya da çok büyük): {Path.GetFileName(f)}");
+                continue;
+            }
+            AddPending(f, isImage: false, payload: text);
+        }
+        RebuildAttachmentPanel();
+        Input.Focus();
+    }
+
+    void AddPending(string path, bool isImage, string? payload = null, ImageSource? thumb = null)
+    {
+        _attachments.Add(new PendingAttachment
+        {
+            Path = path,
+            DisplayName = Path.GetFileName(path),
+            Payload = payload ?? "",
+            IsImage = isImage,
+            Thumbnail = thumb,
+        });
+    }
+
+    void RebuildAttachmentPanel()
+    {
+        AttachmentPanel.Children.Clear();
+        bool vision = ModelSettings.SupportsVision(_settings.Model);
+        foreach (var a in _attachments)
+        {
+            var item = a;
+            string? hint = item.IsImage && !vision ? "Bu model görüntü okumaz; yol gönderilecek" : null;
+            AttachmentPanel.Children.Add(Chip(item.DisplayName, () => { _attachments.Remove(item); RebuildAttachmentPanel(); }, item.Thumbnail, hint));
         }
         AttachmentPanel.Visibility = _attachments.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        Input.Focus();
+    }
+
+    static ImageSource? LoadThumb(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            var img = new BitmapImage();
+            img.BeginInit();
+            img.CacheOption = BitmapCacheOption.OnLoad;
+            img.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+            img.DecodePixelWidth = 72;
+            img.UriSource = new Uri(path);
+            img.EndInit();
+            img.Freeze();
+            return img;
+        }
+        catch { return null; }
     }
 
     // ---------------- Chats ----------------
@@ -524,8 +746,18 @@ public partial class MainWindow : Window, IAgentEvents, IToolHost
         _settings.BaseUrl = BaseUrlBox.Text.Trim().Length > 0 ? BaseUrlBox.Text.Trim() : ModelSettings.DefaultBaseUrl;
         _settings.Save();
         SettingsOverlay.Visibility = Visibility.Collapsed;
+        RebuildAttachmentPanel();
         Input.Focus();
     }
+}
+
+sealed class PendingAttachment
+{
+    public required string Path { get; init; }
+    public required string DisplayName { get; init; }
+    public string Payload { get; init; } = "";
+    public bool IsImage { get; init; }
+    public ImageSource? Thumbnail { get; init; }
 }
 
 sealed class RelayCommand : ICommand

@@ -68,4 +68,53 @@ public class ParserTests
         Assert.False(assistant.TryGetProperty("reasoning", out _));
         Assert.Equal("", assistant.GetProperty("content").GetString());
     }
+
+    [Theory]
+    [InlineData("deepseek/deepseek-v4.1-flash-abliterated", false)]
+    [InlineData("deepseek-chat", false)]
+    [InlineData("openai/gpt-4o", true)]
+    [InlineData("gpt-4.1", true)]
+    [InlineData("qwen2.5-vl-72b", true)]
+    [InlineData("llava", true)]
+    [InlineData("claude-sonnet-4", true)]
+    [InlineData("gemini-2.0-flash", true)]
+    [InlineData("meta-llama/llama-3.3-70b", false)]
+    public void Model_vision_detection(string model, bool expected) =>
+        Assert.Equal(expected, ModelSettings.SupportsVision(model));
+
+    [Fact]
+    public void Request_body_sends_image_parts_for_vision_models()
+    {
+        var png = Path.Combine(Path.GetTempPath(), "dsa-test-" + Guid.NewGuid().ToString("N") + ".png");
+        File.WriteAllBytes(png, Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="));
+        try
+        {
+            var s = new ModelSettings(ModelSettings.DefaultBaseUrl, "openai/gpt-4o", "k");
+            var msg = ChatMessage.User("bak");
+            msg.ImagePaths = new() { png };
+            var body = JsonDocument.Parse(ChatClient.BuildBody(s, new[] { msg }, null, false)).RootElement;
+            var content = body.GetProperty("messages")[0].GetProperty("content");
+            Assert.Equal(JsonValueKind.Array, content.ValueKind);
+            Assert.Equal("text", content[0].GetProperty("type").GetString());
+            Assert.Equal("bak", content[0].GetProperty("text").GetString());
+            Assert.Equal("image_url", content[1].GetProperty("type").GetString());
+            var url = content[1].GetProperty("image_url").GetProperty("url").GetString();
+            Assert.StartsWith("data:image/png;base64,", url);
+            Assert.False(body.GetProperty("messages")[0].TryGetProperty("images", out _));
+        }
+        finally { File.Delete(png); }
+    }
+
+    [Fact]
+    public void Request_body_keeps_string_content_for_text_models_even_with_images()
+    {
+        var s = new ModelSettings(ModelSettings.DefaultBaseUrl, ModelSettings.DefaultModel, "k");
+        var msg = ChatMessage.User("bak\n\n[Ek dosya: C:\\x.png]");
+        msg.ImagePaths = new() { @"C:\x.png" };
+        var body = JsonDocument.Parse(ChatClient.BuildBody(s, new[] { msg }, null, false)).RootElement;
+        var content = body.GetProperty("messages")[0].GetProperty("content");
+        Assert.Equal(JsonValueKind.String, content.ValueKind);
+        Assert.Contains("x.png", content.GetString());
+        Assert.False(body.GetProperty("messages")[0].TryGetProperty("images", out _));
+    }
 }
